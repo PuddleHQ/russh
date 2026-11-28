@@ -1445,7 +1445,21 @@ impl Session {
                 let channel_num = map_err!(ChannelId::decode(r))?;
                 map_err!(ensure_end(r))?;
                 if !self.common.is_established_channel(channel_num) {
-                    return Ok(());
+                    let closed_by_us = self.common.encrypted.as_ref().is_some_and(|enc| {
+                        !enc.channels.contains_key(&channel_num)
+                    }) && self.channels.contains_key(&channel_num);
+                    if !closed_by_us {
+                        return Ok(());
+                    }
+                    // We closed first and sent our CHANNEL_CLOSE, which dropped the encrypted
+                    // side. This is the peer's answer: release the channel's handle and tell the
+                    // handler, as for a peer-initiated close.
+                    if let Some(chan) = self.channels.get(&channel_num) {
+                        chan.send(ChannelMsg::Close).await.unwrap_or(())
+                    }
+                    self.channels.remove(&channel_num);
+                    debug!("handler.channel_close {channel_num:?}");
+                    return handler.channel_close(channel_num, self).await;
                 }
                 if let Some(ref mut enc) = self.common.encrypted {
                     // The peer accepts no more data on this channel.
